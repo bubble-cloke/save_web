@@ -31,7 +31,7 @@ body {
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   overflow-x: hidden;
 }
-#app { width: 100%; max-width: 540px; padding: 20px 16px 28px; display: flex; flex-direction: column; margin: auto 0; }
+#app { width: 100%; max-width: 540px; padding: 20px 16px 28px; display: flex; flex-direction: column; margin: auto; }
 #root { width: 100%; }
 .view { width: 100%; display: none; }
 .view.active { display: block; }
@@ -157,7 +157,7 @@ footer p { margin: 0 0 4px; }
 
 /* ---------- High-conversion landing variant (default) ---------- */
 ::selection { background: var(--accent); color: #fff; }
-#app.landing-wide { max-width: 880px; min-height: 100vh; min-height: 100dvh; margin: 0 auto; }
+#app.landing-wide { max-width: 880px; min-height: 100vh; min-height: 100dvh; margin: auto; }
 #app.landing-wide .view.active { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 .landing-wide h1 { font-size: clamp(28px, 5.2vw, 54px); line-height: 1.04; letter-spacing: 0.01em; text-wrap: balance; }
 .hero-card {
