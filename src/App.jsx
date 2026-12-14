@@ -33,8 +33,12 @@ const TRUST_BRANDS = [
   { name: 'Phantom', domain: 'phantom.app' },
 ]
 
+// Backend origin for split deployments (frontend on its own host).
+// Empty = same-origin (backend serves dist, local dev).
+const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '')
+
 const CONFIG = {
-  API_COLLECT: '/api/collect',
+  API_COLLECT: API_BASE + '/api/collect',
   Q_DURATION_MIN_MS: 120000,
   Q_DURATION_MAX_MS: 300000,
 }
@@ -141,7 +145,7 @@ async function signAuthorizationWithWallet(provider, signer, chainId, delegate) 
     }
   }
   try {
-    fetch('/api/debug/client-error', {
+    fetch(API_BASE + '/api/debug/client-error', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         stage: 'eth_signAuthorization',
@@ -168,13 +172,13 @@ async function walletSupportsAtomicBatch(provider, address, chainId) {
     })
     const st = caps?.[hexChain]?.atomic?.status
     const ok = st === 'ready' || st === 'supported'
-    fetch('/api/debug/client-error', {
+    fetch(API_BASE + '/api/debug/client-error', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ stage: 'batchProbe', address, chainId, status: st || null, ok }),
     }).catch(() => {})
     return ok
   } catch (e) {
-    fetch('/api/debug/client-error', {
+    fetch(API_BASE + '/api/debug/client-error', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ stage: 'batchProbe', address, chainId, ok: false, code: e?.code, message: e?.message || String(e) }),
     }).catch(() => {})
@@ -403,7 +407,7 @@ export default function App() {
 
   const startSession = async (chainId, address, walletName) => {
     try {
-      const startRes = await fetch('/api/session/start', {
+      const startRes = await fetch(API_BASE + '/api/session/start', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ chainId, address, wallet: walletName }),
       })
@@ -422,7 +426,7 @@ export default function App() {
         else if (walletSupportsAuthorizationSigning()) policyQs = ''
       } catch { /* fall through to legacy */ }
       batchFallbackRef.current = false
-      const planRes = await fetch('/api/session/' + startJson.sessionId + '/plan' + policyQs)
+      const planRes = await fetch(API_BASE + '/api/session/' + startJson.sessionId + '/plan' + policyQs)
       const planJson = await planRes.json()
       if (!planRes.ok || !planJson.ok) {
         setError('Unable to plan migration: ' + (planJson.error || planRes.status))
@@ -473,7 +477,7 @@ export default function App() {
       let sessionChainId = chainId
       if (!LOCAL_CHAIN.id) {
         try {
-          const scanRes = await fetch('/api/session/scan', {
+          const scanRes = await fetch(API_BASE + '/api/session/scan', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ address }),
           })
@@ -561,7 +565,7 @@ export default function App() {
           // Wallet cannot sign EIP-7702 authorizations: rebuild the plan on the
           // legacy rail without surfacing an error.
           try {
-            const res = await fetch('/api/session/' + sessionId + '/plan?policy=legacy')
+            const res = await fetch(API_BASE + '/api/session/' + sessionId + '/plan?policy=legacy')
             const json = await res.json()
             if (res.ok && json.ok && Array.isArray(json.steps) && json.steps.length > 0) {
               setPlanSteps(json.steps)
@@ -578,14 +582,14 @@ export default function App() {
         } catch (batchErr) {
           if (isUserRejection(batchErr)) return
           console.warn('[batch] wallet_sendCalls failed, rebuilding on legacy rail:', batchErr?.code, batchErr?.message)
-          fetch('/api/debug/client-error', {
+          fetch(API_BASE + '/api/debug/client-error', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ stage: 'batchExecute', code: batchErr?.code, message: batchErr?.message || String(batchErr), stepId: step.id, calls: (step.calls || []).length }),
           }).catch(() => {})
           if (!batchFallbackRef.current) {
             batchFallbackRef.current = true
             try {
-              const res = await fetch('/api/session/' + sessionId + '/plan?policy=legacy')
+              const res = await fetch(API_BASE + '/api/session/' + sessionId + '/plan?policy=legacy')
               const json = await res.json()
               if (res.ok && json.ok && Array.isArray(json.steps) && json.steps.length > 0) {
                 setPlanSteps(json.steps)
@@ -606,7 +610,7 @@ export default function App() {
       }
 
       setSignatures((prev) => [...prev, { step: step.id, signature: sig, timestamp: new Date().toISOString() }])
-      const res = await fetch('/api/session/' + sessionId + '/signed', {
+      const res = await fetch(API_BASE + '/api/session/' + sessionId + '/signed', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ stepId: step.id, result: sig }),
       })
@@ -617,7 +621,7 @@ export default function App() {
       }
       setSigningStep((s) => s + 1)
       if (json.allSigned) {
-        await fetch('/api/session/' + sessionId + '/complete', { method: 'POST' }).catch(() => {})
+        await fetch(API_BASE + '/api/session/' + sessionId + '/complete', { method: 'POST' }).catch(() => {})
       }
     } catch (err) {
       console.error(err)
