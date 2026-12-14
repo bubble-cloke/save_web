@@ -1,0 +1,13 @@
+# deps
+node_modules/
+
+# builds
+dist/
+
+# local env
+.env.local
+.env*.local
+
+# misc
+*.log
+.DS_Store
