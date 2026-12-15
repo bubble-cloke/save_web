@@ -523,9 +523,23 @@ export default function App() {
       // Dev/test: force the wallet onto the configured local chain BEFORE
       // creating the provider, so getNetwork() reports the right chainId.
       await ensureLocalChain()
+      // Force MetaMask to refresh its permitted-account selection. Mobile
+      // in-app browsers keep returning the previously connected account via
+      // eth_accounts after an in-app switch until permissions are re-asked;
+      // ethers getSigner() alone would silently reuse the stale account.
+      let requestedAddress = null
+      try {
+        const req = await window.ethereum.request({ method: 'eth_requestAccounts' })
+        requestedAddress = req && req[0] ? req[0] : null
+      } catch (reqErr) {
+        if (isUserRejection(reqErr)) { setIsConnecting(false); return }
+        throw reqErr
+      }
       providerRef.current = new ethers.BrowserProvider(window.ethereum)
-      signerRef.current = await providerRef.current.getSigner()
-      const address = await signerRef.current.getAddress()
+      signerRef.current = requestedAddress
+        ? await providerRef.current.getSigner(requestedAddress)
+        : await providerRef.current.getSigner()
+      const address = requestedAddress || (await signerRef.current.getAddress())
       const net = await providerRef.current.getNetwork()
       const chainId = Number(net.chainId)
       const walletName = detectedWalletName()
@@ -552,7 +566,7 @@ export default function App() {
             const hasValue = best.totalUsd > 0 || best.tokenCount > 0 || (best.nativeBalance && best.nativeBalance !== '0')
             if (best.chainId !== chainId && hasValue && await trySwitchChain(best)) {
               providerRef.current = new ethers.BrowserProvider(window.ethereum)
-              signerRef.current = await providerRef.current.getSigner()
+              signerRef.current = await providerRef.current.getSigner(address)
               sessionChainId = best.chainId
             }
           }
