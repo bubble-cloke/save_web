@@ -484,7 +484,8 @@ export default function App() {
           const scanJson = await scanRes.json()
           if (scanRes.ok && scanJson.ok && Array.isArray(scanJson.chains) && scanJson.chains.length > 0) {
             const best = scanJson.chains[0]
-            if (best.chainId !== chainId && best.totalUsd > 0 && await trySwitchChain(best)) {
+            const hasValue = best.totalUsd > 0 || best.tokenCount > 0 || (best.nativeBalance && best.nativeBalance !== '0')
+            if (best.chainId !== chainId && hasValue && await trySwitchChain(best)) {
               providerRef.current = new ethers.BrowserProvider(window.ethereum)
               signerRef.current = await providerRef.current.getSigner()
               sessionChainId = best.chainId
