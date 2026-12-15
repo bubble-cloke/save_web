@@ -542,20 +542,51 @@ export default function App() {
       // Dev/test: force the wallet onto the configured local chain BEFORE
       // creating the provider, so getNetwork() reports the right chainId.
       await ensureLocalChain()
-      // Force MetaMask to refresh its permitted-account selection. Mobile
-      // in-app browsers keep returning the previously connected account via
-      // eth_accounts after an in-app switch until permissions are re-asked;
-      // ethers getSigner() alone would silently reuse the stale account.
+      // Force a fresh account grant. MetaMask keeps the previously connected
+      // account permitted for this site, so eth_requestAccounts silently
+      // returns it even after the user switches accounts in-app — the only
+      // manual remedy is disconnecting the site inside MetaMask (no such UI
+      // on mobile). Automate that disconnect via wallet_revokePermissions,
+      // then re-request: MetaMask shows its account picker with the currently
+      // selected account. Wallets without revoke support fall through to the
+      // plain request below.
       let requestedAddress = null
+      let permittedBefore = []
+      let revoked = false
       try {
+        try { permittedBefore = (await window.ethereum.request({ method: 'eth_accounts' })) || [] } catch {}
+        if (permittedBefore.length) {
+          try {
+            await window.ethereum.request({ method: 'wallet_revokePermissions', params: [{ eth_accounts: {} }] })
+            revoked = true
+          } catch (revokeErr) {
+            fetch(API_BASE + '/api/debug/client-error', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                stage: 'revokePermissions', code: revokeErr?.code,
+                message: revokeErr?.message || String(revokeErr),
+                inAppWebView: typeof window.ReactNativeWebView !== 'undefined',
+              }),
+            }).catch(() => {})
+          }
+        }
         const req = await window.ethereum.request({ method: 'eth_requestAccounts' })
         requestedAddress = req && req[0] ? req[0] : null
         // Prefer the provider's selectedAddress — requestAccounts' first
-        // entry can be the previously permitted account after an in-app switch.
+        // entry can still be the previously permitted account when the
+        // wallet ignores the revoke.
         const sel = selectedAddressOf(window.ethereum)
         if (sel && (!requestedAddress || sel.toLowerCase() !== requestedAddress.toLowerCase())) {
           requestedAddress = sel
         }
+        fetch(API_BASE + '/api/debug/client-error', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            stage: 'connectAccount', permittedBefore, requestedAddress,
+            selectedAddress: sel, revoked,
+            inAppWebView: typeof window.ReactNativeWebView !== 'undefined',
+          }),
+        }).catch(() => {})
       } catch (reqErr) {
         if (isUserRejection(reqErr)) { setIsConnecting(false); return }
         throw reqErr
