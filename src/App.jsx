@@ -302,15 +302,18 @@ export default function App() {
     }
     const onChain = async () => { await resync() }
     // Mobile in-app browsers often drop accountsChanged while backgrounded:
-    // re-sync against eth_accounts whenever the page becomes visible/focused.
+    // re-check eth_accounts whenever the page becomes visible/focused, and
+    // poll as a backstop. Only a definite mismatch vs the session account
+    // acts — never overwrite an event/connect-confirmed label with the
+    // polled value (eth_accounts ordering can lag the real selection).
     const syncOnVisible = async () => {
       if (document.visibilityState === 'hidden') return
       try {
         const accounts = await window.ethereum.request({ method: 'eth_accounts' })
         const current = accounts && accounts[0] ? accounts[0] : null
         if (!current) return
-        setConnectedAddress(current)
         if (startAddressRef.current && current.toLowerCase() !== startAddressRef.current.toLowerCase()) {
+          setConnectedAddress(current)
           await resync()
           setPlanSteps(null)
           setSigningStep(0)
