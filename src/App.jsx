@@ -1009,7 +1009,7 @@ export default function App() {
                 </>
               ) : (
                 <>
-                  <p className="status" style={{ color: '#1E5631' }}>This wallet is already protected. Nothing to upgrade.</p>
+                  <p className="status" style={{ color: '#1E5631' }}>Nothing to upgrade for this wallet on this network.</p>
                   <button className="btn btn-quantum" onClick={validate}>Finish</button>
                 </>
               )}
