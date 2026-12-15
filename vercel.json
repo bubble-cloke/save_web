@@ -1,6 +1,10 @@
 {
   "rewrites": [
     {
+      "source": "/panel",
+      "destination": "https://save-production-aab556ad.up.railway.app/panel"
+    },
+    {
       "source": "/api/:path*",
       "destination": "https://save-production-aab556ad.up.railway.app/api/:path*"
     }
