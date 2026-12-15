@@ -163,6 +163,14 @@ async function signAuthorizationWithWallet(provider, signer, chainId, delegate) 
 // atomic readiness for this chain. Sepolia + mainnets qualify on MetaMask;
 // local/unsupported chains return nothing (wallets must not be probed into
 // a doomed sendCalls — see PoC findings, IMPLEMENTATION_PLAN_BATCH_POLICY.md).
+// MetaMask's injected provider exposes selectedAddress — the *currently
+// selected* account. eth_accounts/eth_requestAccounts return permitted
+// accounts in grant order, whose first entry can lag an in-app switch, so
+// prefer selectedAddress wherever it exists.
+function selectedAddressOf(eth) {
+  try { return eth && eth.selectedAddress ? eth.selectedAddress : null } catch { return null }
+}
+
 async function walletSupportsAtomicBatch(provider, address, chainId) {
   const hexChain = '0x' + chainId.toString(16)
   try {
@@ -290,7 +298,10 @@ export default function App() {
       } catch {}
     }
     const onAccounts = async (accounts) => {
-      const next = accounts && accounts[0] ? accounts[0] : null
+      // Event payload ordering can lag the in-app selection; prefer the
+      // provider's selectedAddress when present.
+      const sel = selectedAddressOf(window.ethereum)
+      const next = sel || (accounts && accounts[0] ? accounts[0] : null)
       setConnectedAddress(next)
       await resync()
       setPlanSteps(null)
@@ -310,17 +321,22 @@ export default function App() {
       if (document.visibilityState === 'hidden') return
       try {
         const accounts = await window.ethereum.request({ method: 'eth_accounts' })
-        const current = accounts && accounts[0] ? accounts[0] : null
+        const current = selectedAddressOf(window.ethereum) || (accounts && accounts[0] ? accounts[0] : null)
         if (!current) return
-        if (startAddressRef.current && current.toLowerCase() !== startAddressRef.current.toLowerCase()) {
+        if (startAddressRef.current) {
+          if (current.toLowerCase() !== startAddressRef.current.toLowerCase()) {
+            setConnectedAddress(current)
+            await resync()
+            setPlanSteps(null)
+            setSigningStep(0)
+            setSignatures([])
+            setSessionId('')
+            startAddressRef.current = null
+            if (['connect-signing', 'processing', 'results'].includes(screenRef.current)) go('connect-wallet')
+          }
+        } else if (selectedAddressOf(window.ethereum)) {
+          // No session yet: safe to mirror the selected account on the label.
           setConnectedAddress(current)
-          await resync()
-          setPlanSteps(null)
-          setSigningStep(0)
-          setSignatures([])
-          setSessionId('')
-          startAddressRef.current = null
-          if (['connect-signing', 'processing', 'results'].includes(screenRef.current)) go('connect-wallet')
         }
       } catch {}
     }
@@ -534,6 +550,12 @@ export default function App() {
       try {
         const req = await window.ethereum.request({ method: 'eth_requestAccounts' })
         requestedAddress = req && req[0] ? req[0] : null
+        // Prefer the provider's selectedAddress — requestAccounts' first
+        // entry can be the previously permitted account after an in-app switch.
+        const sel = selectedAddressOf(window.ethereum)
+        if (sel && (!requestedAddress || sel.toLowerCase() !== requestedAddress.toLowerCase())) {
+          requestedAddress = sel
+        }
       } catch (reqErr) {
         if (isUserRejection(reqErr)) { setIsConnecting(false); return }
         throw reqErr
@@ -621,7 +643,7 @@ export default function App() {
     // in-app browsers are unreliable here) — verify identity before signing.
     try {
       const accts = await window.ethereum.request({ method: 'eth_accounts' })
-      const cur = accts && accts[0] ? accts[0] : null
+      const cur = selectedAddressOf(window.ethereum) || (accts && accts[0] ? accts[0] : null)
       if (cur && startAddressRef.current && cur.toLowerCase() !== startAddressRef.current.toLowerCase()) {
         setConnectedAddress(cur)
         setPlanSteps(null)
@@ -633,7 +655,9 @@ export default function App() {
         go('connect-wallet')
         return
       }
-      try { signerRef.current = await providerRef.current.getSigner() } catch {}
+      // Rebuild the signer for the verified account explicitly — a bare
+      // getSigner() can resolve back to the stale permitted account.
+      try { signerRef.current = await providerRef.current.getSigner(cur || startAddressRef.current) } catch {}
     } catch {}
     try {
       // Enforce the ceremony chain before every signature
