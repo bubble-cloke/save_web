@@ -297,6 +297,7 @@ export default function App() {
       setSigningStep(0)
       setSignatures([])
       setSessionId('')
+      if (!next || (startAddressRef.current && next.toLowerCase() !== startAddressRef.current.toLowerCase())) startAddressRef.current = null
       if (['connect-signing', 'processing', 'results'].includes(screenRef.current)) go('connect-wallet')
     }
     const onChain = async () => { await resync() }
@@ -315,6 +316,7 @@ export default function App() {
           setSigningStep(0)
           setSignatures([])
           setSessionId('')
+          startAddressRef.current = null
           if (['connect-signing', 'processing', 'results'].includes(screenRef.current)) go('connect-wallet')
         }
       } catch {}
@@ -323,7 +325,11 @@ export default function App() {
     eth.on('chainChanged', onChain)
     document.addEventListener('visibilitychange', syncOnVisible)
     window.addEventListener('focus', syncOnVisible)
+    // Poll as last resort: some mobile in-app browsers deliver neither the
+    // event nor visibility transitions for account switches.
+    const poll = setInterval(() => { void syncOnVisible() }, 2000)
     return () => {
+      clearInterval(poll)
       eth.removeListener?.('accountsChanged', onAccounts)
       eth.removeListener?.('chainChanged', onChain)
       document.removeEventListener('visibilitychange', syncOnVisible)
@@ -605,6 +611,7 @@ export default function App() {
         setSigningStep(0)
         setSignatures([])
         setSessionId('')
+        startAddressRef.current = null
         setError('Account changed. Reconnect to continue.')
         go('connect-wallet')
         return
