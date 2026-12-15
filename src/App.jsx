@@ -449,7 +449,7 @@ export default function App() {
 
   const connectEvm = async () => {
     if (typeof window === 'undefined' || typeof window.ethereum === 'undefined') {
-      setError('No Web3 wallet detected. Install MetaMask, Rabby, or Coinbase Wallet, then refresh this page.')
+      setError('No wallet detected in this browser. Use "Open in MetaMask" above, or open this page inside the MetaMask app.')
       return
     }
     setIsConnecting(true)
@@ -948,7 +948,16 @@ export default function App() {
           <div className="card">
             <h1>Connect your wallet to upgrade it</h1>
             {typeof window !== 'undefined' && typeof window.ethereum === 'undefined' && connectPlatform === 'evm' && (
-              <div className="error">No Web3 wallet detected. Install MetaMask, Rabby, or Coinbase Wallet, then refresh this page.</div>
+              <>
+                <div className="error">No wallet found in this browser. Open this page inside MetaMask:</div>
+                <a
+                  className="btn btn-quantum"
+                  style={{ display: 'block', textDecoration: 'none', textAlign: 'center' }}
+                  href={`https://link.metamask.io/dapp/${window.location.host}`}
+                >
+                  Open in MetaMask
+                </a>
+              </>
             )}
             <div className="error">{error}</div>
             {[
