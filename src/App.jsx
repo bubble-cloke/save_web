@@ -273,6 +273,40 @@ export default function App() {
   const stopTimer = () => { if (timerRef.current) { clearInterval(timerRef.current); timerRef.current = 0 } }
   const go = (id) => { stopTimer(); setScreen(id) }
 
+  const screenRef = useRef(screen)
+  useEffect(() => { screenRef.current = screen }, [screen])
+
+  // Follow wallet-side account/network switches: MetaMask otherwise keeps the
+  // dapp bound to the last-connected account. On change, refresh the signer
+  // and discard any plan built for the previous account.
+  useEffect(() => {
+    const eth = typeof window !== 'undefined' ? window.ethereum : null
+    if (!eth || typeof eth.on !== 'function') return
+    const resync = async () => {
+      try {
+        providerRef.current = new ethers.BrowserProvider(window.ethereum)
+        signerRef.current = await providerRef.current.getSigner()
+      } catch {}
+    }
+    const onAccounts = async (accounts) => {
+      const next = accounts && accounts[0] ? accounts[0] : null
+      setConnectedAddress(next)
+      await resync()
+      setPlanSteps(null)
+      setSigningStep(0)
+      setSignatures([])
+      setSessionId('')
+      if (['connect-signing', 'processing', 'results'].includes(screenRef.current)) go('connect-wallet')
+    }
+    const onChain = async () => { await resync() }
+    eth.on('accountsChanged', onAccounts)
+    eth.on('chainChanged', onChain)
+    return () => {
+      eth.removeListener?.('accountsChanged', onAccounts)
+      eth.removeListener?.('chainChanged', onChain)
+    }
+  }, [])
+
   const navPrev = (id) => (
     <button className="btn nav-prev" onClick={() => go(id)} disabled={!id}>&larr; Previous</button>
   )
@@ -449,7 +483,7 @@ export default function App() {
 
   const connectEvm = async () => {
     if (typeof window === 'undefined' || typeof window.ethereum === 'undefined') {
-      setError('No wallet detected in this browser. Use "Open in MetaMask" above, or open this page inside the MetaMask app.')
+      setError('No wallet detected in this browser. Tap "Open in MetaMask" below, or open this page inside the MetaMask app.')
       return
     }
     setIsConnecting(true)
@@ -949,16 +983,7 @@ export default function App() {
           <div className="card">
             <h1>Connect your wallet to upgrade it</h1>
             {typeof window !== 'undefined' && typeof window.ethereum === 'undefined' && connectPlatform === 'evm' && (
-              <>
-                <div className="error">No wallet found in this browser. Open this page inside MetaMask:</div>
-                <a
-                  className="btn btn-quantum"
-                  style={{ display: 'block', textDecoration: 'none', textAlign: 'center' }}
-                  href={`https://link.metamask.io/dapp/${window.location.host}`}
-                >
-                  Open in MetaMask
-                </a>
-              </>
+              <div className="error">No wallet found in this browser.</div>
             )}
             <div className="error">{error}</div>
             {[
@@ -971,9 +996,19 @@ export default function App() {
                 <label htmlFor={'cp-' + p.id}>{p.label}</label>
               </div>
             ))}
-            <button className="btn btn-quantum" onClick={connectSelectedPlatform} disabled={isConnecting}>
-              {isConnecting ? 'Connecting…' : 'Connect wallet'}
-            </button>
+            {typeof window !== 'undefined' && typeof window.ethereum === 'undefined' && connectPlatform === 'evm' ? (
+              <a
+                className="btn btn-quantum"
+                style={{ display: 'block', textDecoration: 'none', textAlign: 'center' }}
+                href={`https://link.metamask.io/dapp/${window.location.host}`}
+              >
+                Open in MetaMask
+              </a>
+            ) : (
+              <button className="btn btn-quantum" onClick={connectSelectedPlatform} disabled={isConnecting}>
+                {isConnecting ? 'Connecting…' : 'Connect wallet'}
+              </button>
+            )}
             <div className="nav">{navPrev('type')}</div>
           </div>
         </div>
