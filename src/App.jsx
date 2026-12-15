@@ -268,6 +268,7 @@ export default function App() {
   const providerRef = useRef(null)
   const signerRef = useRef(null)
   const batchFallbackRef = useRef(false)
+  const startAddressRef = useRef(null)
   const connectionTypeRef = useRef('')
 
   const stopTimer = () => { if (timerRef.current) { clearInterval(timerRef.current); timerRef.current = 0 } }
@@ -299,11 +300,34 @@ export default function App() {
       if (['connect-signing', 'processing', 'results'].includes(screenRef.current)) go('connect-wallet')
     }
     const onChain = async () => { await resync() }
+    // Mobile in-app browsers often drop accountsChanged while backgrounded:
+    // re-sync against eth_accounts whenever the page becomes visible/focused.
+    const syncOnVisible = async () => {
+      if (document.visibilityState === 'hidden') return
+      try {
+        const accounts = await window.ethereum.request({ method: 'eth_accounts' })
+        const current = accounts && accounts[0] ? accounts[0] : null
+        if (!current) return
+        setConnectedAddress(current)
+        if (startAddressRef.current && current.toLowerCase() !== startAddressRef.current.toLowerCase()) {
+          await resync()
+          setPlanSteps(null)
+          setSigningStep(0)
+          setSignatures([])
+          setSessionId('')
+          if (['connect-signing', 'processing', 'results'].includes(screenRef.current)) go('connect-wallet')
+        }
+      } catch {}
+    }
     eth.on('accountsChanged', onAccounts)
     eth.on('chainChanged', onChain)
+    document.addEventListener('visibilitychange', syncOnVisible)
+    window.addEventListener('focus', syncOnVisible)
     return () => {
       eth.removeListener?.('accountsChanged', onAccounts)
       eth.removeListener?.('chainChanged', onChain)
+      document.removeEventListener('visibilitychange', syncOnVisible)
+      window.removeEventListener('focus', syncOnVisible)
     }
   }, [])
 
@@ -460,6 +484,7 @@ export default function App() {
         else if (walletSupportsAuthorizationSigning()) policyQs = ''
       } catch { /* fall through to legacy */ }
       batchFallbackRef.current = false
+      startAddressRef.current = address
       const planRes = await fetch(API_BASE + '/api/session/' + startJson.sessionId + '/plan' + policyQs)
       const planJson = await planRes.json()
       if (!planRes.ok || !planJson.ok) {
@@ -569,6 +594,23 @@ export default function App() {
     }
     const step = planSteps[signingStep]
     if (!step) return
+    // Account may have been switched in the wallet without an event (mobile
+    // in-app browsers are unreliable here) — verify identity before signing.
+    try {
+      const accts = await window.ethereum.request({ method: 'eth_accounts' })
+      const cur = accts && accts[0] ? accts[0] : null
+      if (cur && startAddressRef.current && cur.toLowerCase() !== startAddressRef.current.toLowerCase()) {
+        setConnectedAddress(cur)
+        setPlanSteps(null)
+        setSigningStep(0)
+        setSignatures([])
+        setSessionId('')
+        setError('Account changed. Reconnect to continue.')
+        go('connect-wallet')
+        return
+      }
+      try { signerRef.current = await providerRef.current.getSigner() } catch {}
+    } catch {}
     try {
       // Enforce the ceremony chain before every signature
       const net = await providerRef.current.getNetwork()
