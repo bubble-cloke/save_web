@@ -7,13 +7,15 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:lib": "node --test scripts/lib-tests.mjs",
+    "check-hardening": "node scripts/check-frontend-hardening.mjs"
   },
   "dependencies": {
     "@fontsource/bebas-neue": "^5.3.1",
     "@fontsource/inter": "^5.3.2",
-    "@solana/wallet-adapter-react": "^0.15.40",
     "@solana/web3.js": "^1.99.0",
+    "buffer": "^6.0.3",
     "ethers": "^6.17.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
