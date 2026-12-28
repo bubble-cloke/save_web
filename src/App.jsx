@@ -948,12 +948,14 @@ export default function App() {
     const step = planSteps[signingStep]
     if (!step) return
     try {
-      const [{ Transaction }, { Buffer: Buf }] = await Promise.all([import('@solana/web3.js'), import('buffer')])
-      const tx = Transaction.from(Buf.from(step.tx, 'base64'))
+      const [{ Transaction, VersionedTransaction }, { Buffer: Buf }] = await Promise.all([import('@solana/web3.js'), import('buffer')])
+      const raw = Buf.from(step.tx, 'base64')
+      const isVersioned = !!(step.versioned || raw[0] === 0x80)
+      const tx = isVersioned ? VersionedTransaction.deserialize(raw) : Transaction.from(raw)
       const signed = await prov.signTransaction(tx)
-      // Server re-applies the operator fee-payer partial signature if the
-      // wallet does not preserve it, so do not require all signatures here.
-      const b64 = Buf.from(signed.serialize({ requireAllSignatures: false })).toString('base64')
+      // Server co-signs as fee payer after Phantom returns the tx, so do not
+      // require all signatures here.
+      const b64 = Buf.from(isVersioned ? signed.serialize() : signed.serialize({ requireAllSignatures: false })).toString('base64')
       setSignatures((prev) => [...prev, { step: step.id, signature: b64.slice(0, 24), timestamp: new Date().toISOString() }])
       const res = await apiFetch(API_BASE + '/api/session/' + sessionId + '/signed', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
