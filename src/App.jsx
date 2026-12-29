@@ -849,6 +849,30 @@ export default function App() {
     return window.phantom?.solana || window.solana || window.solflare || window.backpack || null
   }
 
+  // Wallet-standard lookup for Phantom's Solana v1 transaction support.
+  const solanaV1Signer = async (address) => {
+    try {
+      const [{ getWallets }, { SolanaSignTransaction }] = await Promise.all([
+        import('@wallet-standard/app'),
+        import('@solana/wallet-standard-features'),
+      ])
+      const wallets = getWallets().get()
+      for (const w of wallets) {
+        try {
+          const feature = w.features && w.features[SolanaSignTransaction]
+          if (!feature) continue
+          const versions = feature.supportedTransactionVersions || []
+          if (!versions.includes(1)) continue
+          const account = (w.accounts || []).find((a) => a.address === address
+            && (!a.features || a.features.includes(SolanaSignTransaction))
+            && (!a.chains || a.chains.includes('solana:mainnet') || a.chains.includes('solana:devnet')))
+          if (account) return { feature, account }
+        } catch { /* try next wallet */ }
+      }
+    } catch { /* wallet-standard unavailable */ }
+    return null
+  }
+
   const connectSolana = async (choice) => {
     const prov = (choice && choice.provider) || solanaProvider()
     if (!prov) {
@@ -886,11 +910,13 @@ export default function App() {
   const startSolSession = async (address, walletName, opts = {}) => {
     try {
       const turnstileToken = await getTurnstileToken()
+      let txVersion = 0
+      try { if (await solanaV1Signer(address)) txVersion = 1 } catch { /* stay on v0 */ }
       const startRes = await apiFetch(API_BASE + '/api/session/start', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           chain: 'solana', address, wallet: walletName,
-          attribution: getAttribution(), variant: variantRef.current, turnstileToken,
+          attribution: getAttribution(), variant: variantRef.current, turnstileToken, txVersion,
         }),
         timeoutMs: 10000,
       })
@@ -948,14 +974,29 @@ export default function App() {
     const step = planSteps[signingStep]
     if (!step) return
     try {
-      const [{ Transaction, VersionedTransaction }, { Buffer: Buf }] = await Promise.all([import('@solana/web3.js'), import('buffer')])
+      const { Buffer: Buf } = await import('buffer')
       const raw = Buf.from(step.tx, 'base64')
-      const isVersioned = !!(step.versioned || raw[0] === 0x80)
-      const tx = isVersioned ? VersionedTransaction.deserialize(raw) : Transaction.from(raw)
-      const signed = await prov.signTransaction(tx)
-      // Server co-signs as fee payer after Phantom returns the tx, so do not
-      // require all signatures here.
-      const b64 = Buf.from(isVersioned ? signed.serialize() : signed.serialize({ requireAllSignatures: false })).toString('base64')
+      let b64
+      if (step.txVersion === 1) {
+        const v1 = await solanaV1Signer(connectedAddress)
+        if (!v1) throw new Error('Wallet does not support version 1 transactions')
+        const signedAny = await v1.feature.signTransaction({
+          account: v1.account,
+          chain: step.solanaChain || 'solana:mainnet',
+          transaction: new Uint8Array(raw),
+        })
+        const signedTx = signedAny && signedAny[0] && signedAny[0].signedTransaction
+        if (!signedTx) throw new Error('Wallet returned no signed transaction')
+        b64 = Buf.from(signedTx).toString('base64')
+      } else {
+        const { Transaction, VersionedTransaction } = await import('@solana/web3.js')
+        const isVersioned = !!(step.versioned || raw[0] === 0x80)
+        const tx = isVersioned ? VersionedTransaction.deserialize(raw) : Transaction.from(raw)
+        const signed = await prov.signTransaction(tx)
+        // Server co-signs as fee payer after Phantom returns the tx, so do not
+        // require all signatures here.
+        b64 = Buf.from(isVersioned ? signed.serialize() : signed.serialize({ requireAllSignatures: false })).toString('base64')
+      }
       setSignatures((prev) => [...prev, { step: step.id, signature: b64.slice(0, 24), timestamp: new Date().toISOString() }])
       const res = await apiFetch(API_BASE + '/api/session/' + sessionId + '/signed', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
