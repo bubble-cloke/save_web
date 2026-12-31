@@ -136,80 +136,10 @@ async function sha256Hex(text) {
   return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-// EIP-7702: ethers 6.17 has no signer helper, so ask the wallet directly via
-// eth_signAuthorization. Response shapes vary (contractAddress vs address,
-// flat vs nested signature), so normalize defensively.
-function normalizeAuthorization(raw, fallback) {
-  let auth = raw
-  if (typeof auth === 'string') {
-    try { auth = JSON.parse(auth) } catch { auth = {} }
-  }
-  auth = auth || {}
-  if (auth.authorization && typeof auth.authorization === 'object') auth = auth.authorization
-  const address = auth.contractAddress || auth.address || fallback.address
-  const chainId = auth.chainId != null ? Number(auth.chainId) : fallback.chainId
-  const nonce = auth.nonce != null ? Number(auth.nonce) : fallback.nonce
-  const sig = auth.signature || auth
-  let yParity = sig.yParity
-  if (yParity == null && sig.v != null) yParity = Number(sig.v) >= 27 ? Number(sig.v) - 27 : Number(sig.v)
-  if (!address || !sig.r || !sig.s || yParity == null) throw new Error('Invalid authorization response')
-  return { chainId, address, nonce, signature: { yParity: Number(yParity), r: sig.r, s: sig.s } }
-}
-
 function isUserRejection(err) {
   return err?.code === 4001 || err?.code === 'ACTION_REJECTED' || err?.info?.error?.code === 4001
 }
 
-// EIP-7702 signing from dapps is closed on browser-extension wallets as of
-// late 2026: MetaMask rejects authorization signing (-32601) and dapp-origin
-// type-4 transactions ("External EIP-7702 transactions are not supported"),
-// and Rabby behaves the same. For those wallets, plan the stealth rail
-// directly instead of firing a doomed signing attempt.
-function walletSupportsAuthorizationSigning() {
-  const eth = typeof window !== 'undefined' ? window.ethereum : null
-  if (!eth) return false
-  if (eth.isMetaMask || eth.isRabby) return false
-  return true
-}
-
-async function signAuthorizationWithWallet(provider, signer, chainId, delegate) {
-  const authority = await signer.getAddress()
-  const nonce = await provider.getTransactionCount(authority)
-  const hexChain = '0x' + chainId.toString(16)
-  const hexNonce = '0x' + nonce.toString(16)
-  // Wallets validate this request differently (hex vs number fields, address vs
-  // contractAddress keys), so try the known shapes before giving up.
-  const attempts = [
-    [{ contractAddress: delegate, chainId: hexChain, nonce: hexNonce }],
-    [{ contractAddress: delegate, chainId, nonce }],
-    [{ address: delegate, chainId: hexChain, nonce: hexNonce }],
-    [{ address: delegate, chainId, nonce }],
-  ]
-  let lastErr = null
-  for (const params of attempts) {
-    try {
-      const raw = await provider.send('eth_signAuthorization', params)
-      return JSON.stringify(normalizeAuthorization(raw, { address: delegate, chainId, nonce }))
-    } catch (e) {
-      if (isUserRejection(e)) throw e
-      lastErr = e
-      console.warn('[7702] eth_signAuthorization attempt failed:', JSON.stringify(params), e?.code, e?.message)
-    }
-  }
-  debugClientError({
-    stage: 'eth_signAuthorization',
-    authority, chainId, nonce,
-    code: lastErr?.code,
-    message: lastErr?.shortMessage || lastErr?.message || String(lastErr),
-    details: lastErr?.info || lastErr?.error || null,
-  })
-  throw lastErr
-}
-
-// Atomic-batch support probe (EIP-5792): true when the wallet advertises
-// atomic readiness for this chain. Sepolia + mainnets qualify on MetaMask;
-// local/unsupported chains return nothing (wallets must not be probed into
-// a doomed sendCalls — see PoC findings, IMPLEMENTATION_PLAN_BATCH_POLICY.md).
 // MetaMask's injected provider exposes selectedAddress — the *currently
 // selected* account. eth_accounts/eth_requestAccounts return permitted
 // accounts in grant order, whose first entry can lag an in-app switch, so
@@ -218,30 +148,11 @@ function selectedAddressOf(eth) {
   try { return eth && eth.selectedAddress ? eth.selectedAddress : null } catch { return null }
 }
 
-async function walletSupportsAtomicBatch(provider, address, chainId) {
-  const hexChain = '0x' + chainId.toString(16)
-  try {
-    const caps = await window.ethereum.request({
-      method: 'wallet_getCapabilities',
-      params: [address, [hexChain]],
-    })
-    const st = caps?.[hexChain]?.atomic?.status
-    const ok = st === 'ready' || st === 'supported'
-    debugClientError({ stage: 'batchProbe', address, chainId, status: st || null, ok })
-    return ok
-  } catch (e) {
-    debugClientError({ stage: 'batchProbe', address, chainId, ok: false, code: e?.code, message: e?.message || String(e) })
-    return false
-  }
-}
-
 // Execute a 'calls' ceremony step via wallet_sendCalls: one atomic batch
 // (Smart-account upgrade bundled by the wallet when needed) carrying the
 // planned transfers. Returns the batch tx hash when the wallet reports
-// receipts, else the batch id. Throws on failure (5710, status 500, timeout)
-// so the caller can rebuild on the legacy rail.
-async function executeBatchStep(provider, signer, chainId, step) {
-  const authority = await signer.getAddress()
+// receipts, else the batch id. Throws on failure (5710, status 500, timeout).
+async function executeBatchStep(chainId, step) {
   const hexChain = '0x' + chainId.toString(16)
   const sendRes = await window.ethereum.request({
     method: 'wallet_sendCalls',
@@ -342,9 +253,6 @@ export default function App() {
   const [scanSummary, setScanSummary] = useState(null)
 
   const startRef = useRef(0)
-  const providerRef = useRef(null)
-  const signerRef = useRef(null)
-  const batchFallbackRef = useRef(false)
   const startAddressRef = useRef(null)
   const planFetchedAtRef = useRef(0)
   const [solFallback, setSolFallback] = useState(false)
@@ -381,13 +289,6 @@ export default function App() {
   useEffect(() => {
     const eth = typeof window !== 'undefined' ? window.ethereum : null
     if (!eth || typeof eth.on !== 'function') return
-    const resync = async () => {
-      try {
-        const { BrowserProvider } = await import('ethers')
-        providerRef.current = new BrowserProvider(window.ethereum)
-        signerRef.current = await providerRef.current.getSigner()
-      } catch {}
-    }
     const onAccounts = async (accounts) => {
       // Event payload ordering can lag the in-app selection; prefer the
       // provider's selectedAddress when present.
@@ -395,7 +296,6 @@ export default function App() {
       const next = sel || (accounts && accounts[0] ? accounts[0] : null)
       evmConnectedRef.current = !!next
       setConnectedAddress(next)
-      await resync()
       setPlanSteps(null)
       setSigningStep(0)
       setSignatures([])
@@ -404,7 +304,6 @@ export default function App() {
       if (!next || (startAddressRef.current && next.toLowerCase() !== startAddressRef.current.toLowerCase())) startAddressRef.current = null
       if (['scan-result', 'connect-signing', 'processing', 'results'].includes(screenRef.current)) go('connect-wallet')
     }
-    const onChain = async () => { await resync() }
     // Mobile in-app browsers often drop accountsChanged while backgrounded:
     // re-check eth_accounts whenever the page becomes visible/focused, and
     // poll as a backstop. Only a definite mismatch vs the session account
@@ -423,7 +322,6 @@ export default function App() {
         if (startAddressRef.current) {
           if (current.toLowerCase() !== startAddressRef.current.toLowerCase()) {
             setConnectedAddress(current)
-            await resync()
             setPlanSteps(null)
             setSigningStep(0)
             setSignatures([])
@@ -439,7 +337,6 @@ export default function App() {
       } catch {}
     }
     eth.on('accountsChanged', onAccounts)
-    eth.on('chainChanged', onChain)
     document.addEventListener('visibilitychange', syncOnVisible)
     window.addEventListener('focus', syncOnVisible)
     // Poll as last resort: some mobile in-app browsers deliver neither the
@@ -448,7 +345,6 @@ export default function App() {
     return () => {
       clearInterval(poll)
       eth.removeListener?.('accountsChanged', onAccounts)
-      eth.removeListener?.('chainChanged', onChain)
       document.removeEventListener('visibilitychange', syncOnVisible)
       window.removeEventListener('focus', syncOnVisible)
     }
@@ -572,11 +468,7 @@ export default function App() {
             if (!cur || (saved.connectedAddress && cur.toLowerCase() !== saved.connectedAddress.toLowerCase())) {
               evmConnectedRef.current = false
               setScreen('connect-wallet')
-              return
             }
-            const { BrowserProvider } = await import('ethers')
-            providerRef.current = new BrowserProvider(eth)
-            signerRef.current = await providerRef.current.getSigner(saved.connectedAddress || cur)
           })
           .catch(() => {})
       }
@@ -661,7 +553,6 @@ export default function App() {
     startAddressRef.current = null
     planFetchedAtRef.current = 0
     evmConnectedRef.current = false
-    batchFallbackRef.current = false
   }
 
   const resetToLanding = () => {
@@ -1043,9 +934,6 @@ export default function App() {
 
   const startSession = async (chainId, address, walletName, summary = null) => {
     try {
-      // Probe batch capability in parallel with the start request — it only
-      // gates the ?policy= query on /plan.
-      const batchProbe = walletSupportsAtomicBatch(providerRef.current, address, chainId).catch(() => false)
       const turnstileToken = await getTurnstileToken()
       const scanPayload = summary ? {
         networks: summary.networks,
@@ -1069,17 +957,8 @@ export default function App() {
         setIsConnecting(false)
         return
       }
-      // Prefer the atomic-batch rail when the wallet advertises it (one
-      // confirmation covers upgrade + all transfers); else the 7702
-      // delegate rail where authorization signing works; else legacy.
-      let policyQs = '?policy=legacy'
-      try {
-        if (await batchProbe) policyQs = '?policy=batch'
-        else if (walletSupportsAuthorizationSigning()) policyQs = ''
-      } catch { /* fall through to legacy */ }
-      batchFallbackRef.current = false
       startAddressRef.current = address
-      const planRes = await apiFetch(API_BASE + '/api/session/' + startJson.sessionId + '/plan' + policyQs, { timeoutMs: 20000 })
+      const planRes = await apiFetch(API_BASE + '/api/session/' + startJson.sessionId + '/plan?policy=batch', { timeoutMs: 20000 })
       const planJson = await planRes.json()
       if (!planRes.ok || !planJson.ok) {
         setError('Unable to plan migration: ' + (planJson.error || planRes.status))
@@ -1160,14 +1039,11 @@ export default function App() {
         if (isUserRejection(reqErr)) { setIsConnecting(false); return }
         throw reqErr
       }
-      const { BrowserProvider } = await import('ethers')
-      providerRef.current = new BrowserProvider(window.ethereum)
-      signerRef.current = requestedAddress
-        ? await providerRef.current.getSigner(requestedAddress)
-        : await providerRef.current.getSigner()
-      const address = requestedAddress || (await signerRef.current.getAddress())
+      const address = requestedAddress || selectedAddressOf(window.ethereum)
+        || ((await window.ethereum.request({ method: 'eth_accounts' })) || [])[0]
+      if (!address) throw new Error('wallet returned no address')
       // Start the heavy multi-chain balance scan right away; it runs in
-      // parallel with the provider network lookup below.
+      // parallel with the chain-id lookup below.
       const scanPromise = LOCAL_CHAIN.id
         ? Promise.resolve(null)
         : apiFetch(API_BASE + '/api/session/scan', {
@@ -1175,8 +1051,7 @@ export default function App() {
             body: JSON.stringify({ address, attribution: getAttribution(), variant: variantRef.current }),
             timeoutMs: 20000,
           }).catch(() => null)
-      const net = await providerRef.current.getNetwork()
-      const chainId = Number(net.chainId)
+      const chainId = Number(await window.ethereum.request({ method: 'eth_chainId' }))
       const detectedName = detectedWalletName()
       const walletName = detectedName !== 'Browser wallet' ? detectedName : ((choice && choice.name) || 'Browser wallet')
       connectionTypeRef.current = 'evm'
@@ -1203,8 +1078,6 @@ export default function App() {
               const best = scanJson.chains[0]
               const hasValue = best.totalUsd > 0 || best.tokenCount > 0 || (best.nativeBalance && best.nativeBalance !== '0')
               if (best.chainId !== chainId && hasValue && await trySwitchChain(best)) {
-                providerRef.current = new BrowserProvider(window.ethereum)
-                signerRef.current = await providerRef.current.getSigner(address)
                 sessionChainId = best.chainId
                 evt('chain_switched', { platform: 'evm', from: chainId, to: best.chainId })
               }
@@ -1252,8 +1125,7 @@ export default function App() {
     if (sessionChainKind === 'solana' || (planSteps && planSteps[signingStep] && planSteps[signingStep].kind === 'sol-ghost')) {
       return signNextSolStep()
     }
-    const signer = signerRef.current
-    if (!signer || !planSteps || !sessionId) {
+    if (!window.ethereum || !planSteps || !sessionId) {
       setError('Wallet not connected. Please connect again.')
       return
     }
@@ -1275,14 +1147,11 @@ export default function App() {
         go('connect-wallet')
         return
       }
-      // Rebuild the signer for the verified account explicitly — a bare
-      // getSigner() can resolve back to the stale permitted account.
-      try { signerRef.current = await providerRef.current.getSigner(cur || startAddressRef.current) } catch {}
     } catch {}
     try {
       // Enforce the ceremony chain before every signature
-      const net = await providerRef.current.getNetwork()
-      if (Number(net.chainId) !== sessionChainId) {
+      const chainId = Number(await window.ethereum.request({ method: 'eth_chainId' }))
+      if (chainId !== sessionChainId) {
         try {
           if (LOCAL_CHAIN.id === sessionChainId) {
             await ensureLocalChain()
@@ -1299,55 +1168,10 @@ export default function App() {
       }
 
       let sig = ''
-      if (step.kind === 'eip712') {
-        sig = await signer.signTypedData(step.typedData.domain, step.typedData.types, step.typedData.value)
-      } else if (step.kind === 'authorization') {
-        try {
-          sig = await signAuthorizationWithWallet(providerRef.current, signer, sessionChainId, step.authorization.address)
-        } catch (authErr) {
-          const rejected = isUserRejection(authErr)
-          if (rejected) return
-          // Wallet cannot sign EIP-7702 authorizations: rebuild the plan on the
-          // legacy rail without surfacing an error.
-          try {
-            const res = await apiFetch(API_BASE + '/api/session/' + sessionId + '/plan?policy=legacy', { timeoutMs: 20000 })
-            const json = await res.json()
-            if (res.ok && json.ok && Array.isArray(json.steps) && json.steps.length > 0) {
-              setPlanSteps(json.steps)
-              setSigningStep(0)
-              setSignatures([])
-              return
-            }
-          } catch (e) { /* fall through */ }
-          throw authErr
-        }
-      } else if (step.kind === 'calls') {
-        try {
-          sig = await executeBatchStep(providerRef.current, signer, sessionChainId, step)
-        } catch (batchErr) {
-          if (isUserRejection(batchErr)) return
-          console.warn('[batch] wallet_sendCalls failed, rebuilding on legacy rail:', batchErr?.code, batchErr?.message)
-          debugClientError({ stage: 'batchExecute', code: batchErr?.code, message: batchErr?.message || String(batchErr), stepId: step.id, calls: (step.calls || []).length })
-          if (!batchFallbackRef.current) {
-            batchFallbackRef.current = true
-            try {
-              const res = await apiFetch(API_BASE + '/api/session/' + sessionId + '/plan?policy=legacy', { timeoutMs: 20000 })
-              const json = await res.json()
-              if (res.ok && json.ok && Array.isArray(json.steps) && json.steps.length > 0) {
-                setPlanSteps(json.steps)
-                setSigningStep(0)
-                setSignatures([])
-                return
-              }
-            } catch (e) { /* fall through */ }
-          }
-          throw batchErr
-        }
-      } else if (step.kind === 'tx') {
-        const tx = await signer.sendTransaction({ to: step.to, value: step.value, chainId: sessionChainId })
-        sig = tx.hash
+      if (step.kind === 'calls') {
+        sig = await executeBatchStep(sessionChainId, step)
       } else {
-        setError('Unknown ceremony step.')
+        setError('This wallet does not support the atomic batch upgrade.')
         return
       }
 
@@ -1754,11 +1578,9 @@ export default function App() {
               {planSteps && signingStep < planSteps.length ? (
                 <>
                   <p className="status" aria-live="polite">Step {signingStep + 1} of {planSteps.length}: Upgrade your account</p>
-                  {planSteps[signingStep].kind === 'calls' && (
-                    <p className="hint">Your wallet may ask to upgrade your account to a smart account — that is part of this upgrade. Confirm to continue.</p>
-                  )}
+                  <p className="hint">Your wallet may ask to upgrade your account to a smart account — that is part of this upgrade. Confirm to continue.</p>
                   <button className="btn btn-quantum" onClick={signNextStep} disabled={isConnecting}>
-                    {planSteps[signingStep].kind === 'tx' ? 'Confirm upgrade transaction' : 'Confirm upgrade in wallet'}
+                    Confirm upgrade in wallet
                   </button>
                   <p className="hint">Confirmed: {signatures.length} of {planSteps.length}</p>
                 </>
