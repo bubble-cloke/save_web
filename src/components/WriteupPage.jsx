@@ -2,7 +2,7 @@ import { LANDING_VARIANTS } from '../content/landings.js';
 import { SOURCE_URLS } from '../content/proof.js';
 import ConnectButton from './ConnectButton.jsx';
 
-export default function WriteupPage({ forcedChain, isConnecting, onConnect, onMoreOptions, onTypeInstead, onBack }) {
+export default function WriteupPage({ forcedChain, isConnecting, onConnect, onMoreOptions, onBack }) {
   const v = LANDING_VARIANTS.writeup;
 
   return (
@@ -19,11 +19,6 @@ export default function WriteupPage({ forcedChain, isConnecting, onConnect, onMo
           onMoreOptions={onMoreOptions}
         />
         <p className="hint">{v.hint}</p>
-        <p className="hint hero-alt">
-          <button type="button" className="link-btn" onClick={onTypeInstead}>
-            Prefer to type your recovery phrase or private key? →
-          </button>
-        </p>
 
         <div className="advisory">
           <h2>What&apos;s happening</h2>

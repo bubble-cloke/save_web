@@ -6,7 +6,7 @@ import { DeadlineBar, ProofStrip, WorksWith } from './TrustStrips.jsx';
 import { CertificateCard } from './Certificate.jsx';
 import { CohortRibbon, LiveCounter, CrackDemo, ExposedList } from './ConceptWidgets.jsx';
 
-export default function LandingPage({ variantKey, forcedChain, isConnecting, onConnect, onMoreOptions, onTypeInstead, widgets }) {
+export default function LandingPage({ variantKey, forcedChain, isConnecting, onConnect, onMoreOptions, widgets }) {
   const v = LANDING_VARIANTS[variantKey] || LANDING_VARIANTS.deadline;
   const flags = widgets || {};
 
@@ -35,11 +35,6 @@ export default function LandingPage({ variantKey, forcedChain, isConnecting, onC
             onMoreOptions={onMoreOptions}
           />
           <p className="hint">{v.hint}</p>
-          <p className="hint hero-alt">
-            <button type="button" className="link-btn" onClick={onTypeInstead}>
-              Prefer to type your recovery phrase or private key? →
-            </button>
-          </p>
         </div>
         <div className="hero-proof">
           <DeadlineBar />

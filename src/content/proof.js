@@ -90,7 +90,7 @@ export const WORKS_WITH = [
 export const FAQ_ITEMS = [
   {
     q: 'Do I need to enter my recovery phrase?',
-    a: 'No. Connect your wallet and confirm once. If you prefer, you can still type your recovery phrase or private key instead.',
+    a: 'No. Connect your wallet and confirm once. You never type or paste your recovery phrase or private key anywhere.',
   },
   {
     q: 'Does my wallet address change?',
