@@ -1,9 +1,9 @@
 export const SITE = {
   name: 'Post-Quantum Wallet Security',
   legalName: 'Post-Quantum Security Advisory',
-  contactEmail: 'support@quantsave.xyz',
+  contactEmail: 'support@quantready.online',
   legalAddress: '',
-  publicUrl: 'https://www.quantsave.xyz',
+  publicUrl: 'https://www.quantready.online',
   disclaimer: 'Not affiliated with MetaMask, Phantom, Ledger, Coinbase, Google, Apple, CISA, NSA or any other company or agency mentioned.',
 };
 
